@@ -1,4 +1,4 @@
-name: Verifikasi V12
+name: Verifikasi V12r3
 
 on:
 workflow_dispatch:
@@ -43,16 +43,16 @@ steps:
 
       (cd kerja && find . -type f -print0 | sort -z | xargs -0 sha256sum) > hasil/sidik_sumber.txt
 
-  - name: Pasang dependensi dari lockfile
+  - name: Pasang dependensi
     working-directory: kerja
     run: npm ci --legacy-peer-deps --no-audit --no-fund 2>&1 | tee ../hasil/npm_ci.log
 
-  - name: Jalankan alat verifikasi V12
+  - name: Jalankan verifikasi V12r3
     working-directory: kerja
     timeout-minutes: 40
     run: node tools/verifikasi_v12.mjs 2>&1 | tee ../hasil/verifikasi.log
 
-  - name: TypeScript pembanding dengan tipe Node
+  - name: TypeScript pembanding
     if: ${{ !cancelled() }}
     continue-on-error: true
     working-directory: kerja
@@ -66,7 +66,9 @@ steps:
     if: ${{ always() }}
     run: |
       mkdir -p hasil
-      [ -d kerja/out/verifikasi ] && cp -r kerja/out/verifikasi/. hasil/
+      if [ -d kerja/out/verifikasi ]; then
+        cp -r kerja/out/verifikasi/. hasil/
+      fi
 
       gagal=0
       vonis() { echo "$1" | tee -a hasil/VONIS.txt; }
@@ -85,21 +87,18 @@ steps:
 
         if [ "$s" != PASS ]; then
           gagal=1
-          echo "::error title=$t::$s. Lihat $t.log di Artifacts."
-
+          echo "::error title=$t::$s. Periksa log hasil."
           if [ -f "hasil/$t.log" ]; then
-            echo "::group::$t (40 baris terakhir)"
             tail -n 40 "hasil/$t.log"
-            echo "::endgroup::"
           fi
         fi
       done
 
       for g in master/f0 master/f1 master/f2 darto/f0 darto/f1 warung/f0 warung/f3 warung/f4; do
-        [ -s "hasil/$g.png" ] || {
+        if [ ! -s "hasil/$g.png" ]; then
           vonis "FAIL : gambar $g.png tidak ada"
           gagal=1
-        }
+        fi
       done
 
       if [ -f hasil/sidik_sumber.txt ] && (cd kerja && sha256sum --quiet -c ../hasil/sidik_sumber.txt); then
