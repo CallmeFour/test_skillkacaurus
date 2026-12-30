@@ -1,0 +1,134 @@
+name: Verifikasi V12
+
+on:
+workflow_dispatch:
+
+permissions:
+contents: read
+
+defaults:
+run:
+shell: bash
+
+jobs:
+verifikasi:
+runs-on: ubuntu-24.04
+timeout-minutes: 60
+
+steps:
+  - name: Ambil repository
+    uses: actions/checkout@v7
+
+  - name: Pasang Node.js 22
+    uses: actions/setup-node@v7
+    with:
+      node-version: 22
+
+  - name: Periksa dan ekstrak ZIP
+    run: |
+      mkdir -p hasil
+
+      sha256sum -c <<'SUM' 2>&1 | tee hasil/zip.log
+      8c7c15a6bac6c432d84113ae70be8cc439bee4d68949d3b2a13d50dfe4645a9f  proyek_v12r3_master_map.zip
+      c2e147893ebbd8a7585139c65fc15e8d38b0b5ab48fb2d945b903246d2a66051  alat_verifikasi_v12.zip
+      SUM
+
+      mkdir kerja
+      unzip -q proyek_v12r3_master_map.zip -d kerja
+      unzip -q -n alat_verifikasi_v12.zip -d kerja
+
+      for f in package.json package-lock.json tools/verifikasi_v12.mjs tools/render_v12.mjs src/world/uji_v12.tsx tools/node-env.d.ts; do
+        test -f "kerja/$f" || { echo "::error::Berkas tidak ditemukan: $f"; exit 1; }
+      done
+
+      (cd kerja && find . -type f -print0 | sort -z | xargs -0 sha256sum) > hasil/sidik_sumber.txt
+
+  - name: Pasang dependensi dari lockfile
+    working-directory: kerja
+    run: npm ci --legacy-peer-deps --no-audit --no-fund 2>&1 | tee ../hasil/npm_ci.log
+
+  - name: Jalankan alat verifikasi V12
+    working-directory: kerja
+    timeout-minutes: 40
+    run: node tools/verifikasi_v12.mjs 2>&1 | tee ../hasil/verifikasi.log
+
+  - name: TypeScript pembanding dengan tipe Node
+    if: ${{ !cancelled() }}
+    continue-on-error: true
+    working-directory: kerja
+    run: |
+      test -x node_modules/.bin/tsc
+      node_modules/.bin/tsc --noEmit --strict --jsx react-jsx --target es2022 --module esnext --moduleResolution bundler \
+        --resolveJsonModule --esModuleInterop --skipLibCheck --types node \
+        $(find src tools \( -name '*.ts' -o -name '*.tsx' \) | sort) 2>&1 | tee ../hasil/typescript_tipe_node.log
+
+  - name: Vonis PASS atau FAIL
+    if: ${{ always() }}
+    run: |
+      mkdir -p hasil
+      [ -d kerja/out/verifikasi ] && cp -r kerja/out/verifikasi/. hasil/
+
+      gagal=0
+      vonis() { echo "$1" | tee -a hasil/VONIS.txt; }
+      : > hasil/VONIS.txt
+
+      for t in typescript uji_jalan uji_peta uji_pagar audit ujung_jalan master_data render_master render_darto render_warung; do
+        if grep -qx "LOLOS  $t" hasil/ringkasan.txt 2>/dev/null; then
+          s=PASS
+        elif grep -qx "GAGAL  $t" hasil/ringkasan.txt 2>/dev/null; then
+          s=FAIL
+        else
+          s="TIDAK SELESAI"
+        fi
+
+        vonis "$s : $t"
+
+        if [ "$s" != PASS ]; then
+          gagal=1
+          echo "::error title=$t::$s. Lihat $t.log di Artifacts."
+
+          if [ -f "hasil/$t.log" ]; then
+            echo "::group::$t (40 baris terakhir)"
+            tail -n 40 "hasil/$t.log"
+            echo "::endgroup::"
+          fi
+        fi
+      done
+
+      for g in master/f0 master/f1 master/f2 darto/f0 darto/f1 warung/f0 warung/f3 warung/f4; do
+        [ -s "hasil/$g.png" ] || {
+          vonis "FAIL : gambar $g.png tidak ada"
+          gagal=1
+        }
+      done
+
+      if [ -f hasil/sidik_sumber.txt ] && (cd kerja && sha256sum --quiet -c ../hasil/sidik_sumber.txt); then
+        vonis "PASS : berkas sumber tidak berubah"
+      else
+        vonis "FAIL : berkas sumber berubah atau tidak bisa diperiksa"
+        gagal=1
+      fi
+
+      if [ "$gagal" = 0 ]; then
+        vonis "HASIL AKHIR: PASS"
+      else
+        vonis "HASIL AKHIR: FAIL"
+      fi
+
+      {
+        echo '## Verifikasi V12r3'
+        echo '```'
+        cat hasil/VONIS.txt
+        echo '```'
+      } >> "$GITHUB_STEP_SUMMARY"
+
+      exit "$gagal"
+
+  - name: Simpan log dan gambar
+    if: ${{ always() }}
+    uses: actions/upload-artifact@v7
+    with:
+      name: hasil-verifikasi-v12r3
+      path: hasil/
+      if-no-files-found: error
+      retention-days: 30
